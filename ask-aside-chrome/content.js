@@ -34,10 +34,11 @@
 
   shadow.innerHTML = `
     <style>
-      :host { all: initial; }
+      :host { all: initial; pointer-events: none; }
       * { box-sizing: border-box; font-family: system-ui, sans-serif; }
 
       #panel {
+        pointer-events: auto;
         position: fixed;
         z-index: 2147483647;
         width: 420px; max-width: 92vw;
@@ -59,6 +60,7 @@
       }
 
       #selection-trigger {
+        pointer-events: auto;
         position: fixed;
         z-index: 2147483647;
         display: none;
@@ -553,7 +555,18 @@
     return { message, messageEl: message.el, messageIndex, text, rect };
   }
 
+  // While the primary pointer is down the user may still be dragging a
+  // selection. Showing the floating "?" next to the caret would intercept
+  // that pointer and truncate the selection — so Cmd/Ctrl+C only copies a
+  // fragment. Defer the trigger until pointerup / pointercancel.
+  let pointerSelecting = false;
+
   function refreshSelectionTrigger() {
+    if (pointerSelecting) {
+      dismissSelectionTrigger();
+      return;
+    }
+
     const candidate = getValidSelection();
     if (panel.classList.contains("open")) {
       dismissSelectionTrigger();
@@ -620,7 +633,18 @@
     dismissSelectionTrigger();
   });
 
-  document.addEventListener("pointerdown", dismissSelectionTrigger);
+  function endPointerSelection() {
+    if (!pointerSelecting) return;
+    pointerSelecting = false;
+    refreshSelectionTrigger();
+  }
+
+  document.addEventListener("pointerdown", (e) => {
+    if (e.button === 0) pointerSelecting = true;
+    dismissSelectionTrigger();
+  });
+  document.addEventListener("pointerup", endPointerSelection);
+  document.addEventListener("pointercancel", endPointerSelection);
   document.addEventListener("scroll", dismissSelectionTrigger, true);
   window.addEventListener("resize", dismissSelectionTrigger);
   window.addEventListener("resize", closeThemePopover);
