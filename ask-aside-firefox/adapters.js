@@ -2,13 +2,51 @@
 // New sites (Gemini, Perplexity, ...) only need another object with the same
 // fields plus an entry in manifest.json.
 
+// Fallback when a site exposes no known theme flag: judge the page background
+// by its luminance, or the system preference if the background is transparent.
+function isPageBackgroundDark() {
+  for (const el of [document.body, document.documentElement]) {
+    const rgba = getComputedStyle(el).backgroundColor.match(/^rgba?\((.+)\)$/);
+    if (!rgba) continue;
+    const [r, g, b, a = 1] = rgba[1].split(/[\s,/]+/).map(Number);
+    if (a === 0) continue;
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b < 128;
+  }
+  return matchMedia("(prefers-color-scheme: dark)").matches;
+}
+
 const ADAPTERS = [
   {
     name: "chatgpt",
     hosts: ["chatgpt.com", "chat.openai.com"],
 
-    // Returns all messages of the main chat in document order.
+    // Returns all messages of the main chat in document order. Current markup:
+    // one [data-turn-key] block per turn, holding a [data-user-message-bubble]
+    // and a [data-chatgpt-assistant-response]. The older UI, which marks each
+    // message with data-message-author-role, stays supported as a fallback.
+    // ChatGPT virtualizes long chats, so only turns in the DOM are returned.
     getMessages() {
+      const current = document.querySelectorAll(
+        "[data-user-message-bubble], [data-chatgpt-assistant-response]"
+      );
+      if (current.length) {
+        return Array.from(current).map((el) => {
+          const isAssistant = el.hasAttribute("data-chatgpt-assistant-response");
+          // Skip the screen-reader heading when the answer is a single block.
+          const blocks = isAssistant
+            ? el.querySelectorAll(
+                '[data-markdown-text-style="assistant-message"]'
+              )
+            : [];
+          const contentEl = blocks.length === 1 ? blocks[0] : el;
+          return {
+            el,
+            contentEl,
+            role: isAssistant ? "assistant" : "user",
+            text: contentEl.innerText.trim(),
+          };
+        });
+      }
       return Array.from(
         document.querySelectorAll("[data-message-author-role]")
       ).map((el) => ({
@@ -23,9 +61,26 @@ const ADAPTERS = [
     },
 
     // Copy button in the action toolbar of an assistant answer – the "?"
-    // button is inserted next to it. Multiple fallbacks because ChatGPT
-    // changes its markup regularly.
+    // button is inserted next to it. The toolbar is a sibling of the answer, so
+    // look it up via the turn. Labels are matched exactly, because "Copy
+    // message", "Copy code" and "Copy table" buttons live in the same turn.
     getCopyButton(messageEl) {
+      const labels = ["Copy", "Kopieren", "Antwort kopieren", "Copiar", "Copier"]
+        .map((label) => `button[aria-label="${label}"]`)
+        .join(", ");
+      const currentTurn = messageEl.closest(
+        "[data-talvt-turn-state], [data-turn-key]"
+      );
+      if (currentTurn) {
+        const actions = currentTurn.querySelector(".turn-action-controls");
+        if (!actions) return null; // still streaming
+        // Copy is the first action, which also covers other UI languages.
+        return (
+          actions.querySelector(labels) ||
+          actions.querySelector("button:not([data-askaside])")
+        );
+      }
+
       const turn =
         messageEl.closest("article") ||
         messageEl.closest('[data-testid^="conversation-turn"]') ||
@@ -33,15 +88,14 @@ const ADAPTERS = [
       if (!turn) return null;
       return (
         turn.querySelector('button[data-testid="copy-turn-action-button"]') ||
-        turn.querySelector(
-          'button[aria-label="Copy"], button[aria-label="Kopieren"], button[aria-label="Copiar"], button[aria-label="Copier"]'
-        )
+        turn.querySelector(labels)
       );
     },
 
     // Element whose children change when new messages arrive (for the observer).
+    // <body> rather than <main>, which can be replaced on in-app navigation.
     getObserverRoot() {
-      return document.querySelector("main") || document.body;
+      return document.body;
     },
 
     // Stable key for the current conversation (for thread storage).
@@ -50,12 +104,14 @@ const ADAPTERS = [
       return m ? m[1] : location.pathname;
     },
 
-    // Dark-mode detection: ChatGPT sets "dark"/"light" on <html>.
+    // Dark-mode detection: data-theme on <html>, formerly a "dark"/"light"
+    // class. The logged-out page sets neither, hence the background check.
     isDark() {
-      const c = document.documentElement.classList;
-      if (c.contains("dark")) return true;
-      if (c.contains("light")) return false;
-      return matchMedia("(prefers-color-scheme: dark)").matches;
+      const html = document.documentElement;
+      const theme = html.getAttribute("data-theme");
+      if (theme === "dark" || html.classList.contains("dark")) return true;
+      if (theme === "light" || html.classList.contains("light")) return false;
+      return isPageBackgroundDark();
     },
   },
 
@@ -63,34 +119,46 @@ const ADAPTERS = [
     name: "gemini",
     hosts: ["gemini.google.com"],
 
-    // Gemini structures each dialog turn as <div.conversation-container>
-    // with a <user-query> and a <model-response>.
+    // Gemini currently serves two UIs. Angular: each dialog turn is a
+    // <div.conversation-container> with a <user-query> and a <model-response>.
+    // React: both are <section data-test-id="..."> elements.
     getMessages() {
-      const out = [];
-      for (const c of document.querySelectorAll("div.conversation-container")) {
-        const u = c.querySelector("user-query");
-        if (u) out.push({ el: u, role: "user", text: u.innerText.trim() });
-        const r = c.querySelector("model-response");
-        if (r) {
-          const body =
-            r.querySelector(".model-response-text, message-content") || r;
-          out.push({
-            el: r,
-            contentEl: body,
-            role: "assistant",
-            text: body.innerText.trim(),
-          });
-        }
-      }
-      return out;
+      return Array.from(
+        document.querySelectorAll(
+          "div.conversation-container user-query, " +
+            "div.conversation-container model-response, " +
+            'section[data-test-id="user-query"], ' +
+            'section[data-test-id="model-response"]'
+        )
+      ).map((el) => {
+        const isAssistant = el.matches(
+          'model-response, [data-test-id="model-response"]'
+        );
+        const contentEl =
+          (isAssistant &&
+            el.querySelector(
+              ".model-response-text, message-content, [data-model-response-turn-id]"
+            )) ||
+          el;
+        return {
+          el,
+          contentEl,
+          role: isAssistant ? "assistant" : "user",
+          text: contentEl.innerText.trim(),
+        };
+      });
     },
 
-    // Action toolbar in the footer of an answer. Gemini wraps each action in
-    // a custom element (copy-button > gem-icon-button > button); the styled
-    // <button> is returned so the "?" can inherit its native classes. Note the
-    // data-test-id="copy-button" sits on the gem-icon-button wrapper, not the
-    // <button>, so we reach the inner button via "copy-button button".
+    // Action toolbar in the footer of an answer. The Angular UI wraps each
+    // action in a custom element (copy-button > gem-icon-button > button); the
+    // styled <button> is returned so the "?" can inherit its native classes.
     getCopyButton(messageEl) {
+      if (messageEl.matches("section")) {
+        const copy = messageEl.querySelector(
+          '[data-testid="response-copy-button"]'
+        );
+        return copy && (copy.closest("button") || copy.querySelector("button"));
+      }
       return (
         messageEl.querySelector("copy-button button") ||
         messageEl.querySelector('[data-test-id="copy-button"] button') ||
@@ -110,16 +178,14 @@ const ADAPTERS = [
       return (
         messageEl.querySelector(".buttons-container-v2") ||
         messageEl.querySelector(".actions-container-v2") ||
-        messageEl.querySelector("message-actions")
+        messageEl.querySelector("message-actions") ||
+        messageEl.querySelector('[data-testid="chat-response-action-bar"]')
       );
     },
 
+    // <body>, because the chat container differs between the two UIs.
     getObserverRoot() {
-      return (
-        document.querySelector("chat-window") ||
-        document.querySelector("main") ||
-        document.body
-      );
+      return document.body;
     },
 
     getConversationKey() {
@@ -133,7 +199,7 @@ const ADAPTERS = [
       const h = document.documentElement.classList;
       if (b.contains("dark-theme") || h.contains("dark-theme")) return true;
       if (b.contains("light-theme") || h.contains("light-theme")) return false;
-      return matchMedia("(prefers-color-scheme: dark)").matches;
+      return isPageBackgroundDark();
     },
   },
 
@@ -218,13 +284,7 @@ const ADAPTERS = [
         document.body.getAttribute("data-color-scheme");
       if (attr === "dark") return true;
       if (attr === "light") return false;
-      const bg = getComputedStyle(document.body).backgroundColor;
-      const rgb = bg && bg.match(/\d+/g);
-      if (rgb && rgb.length >= 3) {
-        const [r, g, b] = rgb.map(Number);
-        return 0.2126 * r + 0.7152 * g + 0.0722 * b < 128;
-      }
-      return matchMedia("(prefers-color-scheme: dark)").matches;
+      return isPageBackgroundDark();
     },
   },
 ];

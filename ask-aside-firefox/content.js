@@ -681,6 +681,17 @@
       btn.textContent = "?";
       btn.style.fontWeight = "700";
       btn.style.fontSize = "15px";
+      // Some sites size the copy button through its wrapper element, which the
+      // "?" doesn't have – so take over the rendered box, not just the classes.
+      if (copyBtn.offsetWidth > 0 && copyBtn.offsetHeight > 0) {
+        btn.style.boxSizing = "border-box";
+        btn.style.width = `${copyBtn.offsetWidth}px`;
+        btn.style.height = `${copyBtn.offsetHeight}px`;
+        btn.style.padding = "0";
+        btn.style.display = "inline-flex";
+        btn.style.alignItems = "center";
+        btn.style.justifyContent = "center";
+      }
       btn.style.color = ACCENT_THEMES[accentTheme].color;
       btn.addEventListener("click", (e) => {
         e.preventDefault();
@@ -747,8 +758,28 @@
     textarea.focus();
   }
 
+  // Bounds of the visible text column. The answer element itself can span the
+  // whole chat area (Gemini), which would leave no room beside it.
+  function getAnswerRect(messageEl) {
+    const full = messageEl.getBoundingClientRect();
+    let left = Infinity;
+    let right = -Infinity;
+    for (const el of messageEl.querySelectorAll("p, li, pre, h1, h2, h3, table")) {
+      const r = el.getBoundingClientRect();
+      if (r.width <= 1 || r.height <= 1) continue; // hidden or screen-reader only
+      left = Math.min(left, r.left);
+      right = Math.max(right, r.right);
+    }
+    if (left >= right) return full;
+    return {
+      left: Math.max(left, full.left),
+      right: Math.min(right, full.right),
+      top: full.top,
+    };
+  }
+
   function positionPanel(messageEl, btn) {
-    const msgRect = messageEl.getBoundingClientRect();
+    const msgRect = getAnswerRect(messageEl);
     const btnRect = btn.getBoundingClientRect();
     const W = Math.min(420, window.innerWidth * 0.92);
     const margin = 14;

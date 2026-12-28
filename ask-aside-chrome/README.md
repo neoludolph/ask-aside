@@ -77,10 +77,15 @@ origin to `host_permissions` in `manifest.json` and reload the extension.
 
 ## Known limitations
 
-- The ChatGPT adapter relies on `[data-message-author-role]` – if OpenAI changes
-  the markup, the adapter must be updated.
-- The Gemini adapter's selectors (`conversation-container`, `model-response`,
-  copy button) are based on Gemini's known DOM and may need adjusting if Google
+- The ChatGPT adapter relies on `[data-chatgpt-assistant-response]`,
+  `[data-user-message-bubble]` and `.turn-action-controls` (with the older
+  `[data-message-author-role]` markup as a fallback) – if OpenAI changes the
+  markup, the adapter must be updated.
+- ChatGPT only keeps the visible part of long chats in the page, so earlier
+  messages may be missing from the context sent with a follow-up.
+- The Gemini adapter supports both UIs Google currently serves: Angular
+  (`conversation-container`, `model-response`) and React
+  (`section[data-test-id="model-response"]`). It may need adjusting if Google
   changes the markup.
 - The Perplexity adapter's selectors (`[data-renderer="lm"]`, the answer copy
   button) are based on Perplexity's known DOM and may need adjusting if

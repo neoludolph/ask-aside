@@ -2,3 +2,7 @@
 # Keep the checked-in `.env.example` templates.
 .env
 **/.env
+
+# macOS Finder metadata
+.DS_Store
+**/.DS_Store
