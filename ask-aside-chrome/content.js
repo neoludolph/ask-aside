@@ -572,6 +572,7 @@
       dismissSelectionTrigger();
       if (candidate) {
         anchorMsg = candidate.message;
+        void anchorMsg.text; // snapshot, see openThread()
         anchorIndex = candidate.messageIndex;
         contextEndIndex = Math.max(contextEndIndex, anchorIndex);
         activePassage = candidate.text;
@@ -657,9 +658,15 @@
 
   // ---------- Insert the "?" button into the answer toolbar ----------
 
+  const injectedButtons = new WeakMap(); // answer element -> its "?" button
+
   function injectButtons() {
+    // Measure all copy buttons first and insert afterwards: alternating reads
+    // and writes would force a separate layout for every answer.
+    const targets = [];
     for (const m of adapter.getMessages()) {
       if (m.role !== "assistant") continue;
+      if (injectedButtons.get(m.el)?.isConnected) continue;
       const copyBtn = adapter.getCopyButton(m.el);
       if (!copyBtn) continue;
 
@@ -670,6 +677,18 @@
         ? adapter.getToolbar(m.el)
         : copyBtn.parentElement;
       if (!toolbar || toolbar.querySelector("[data-askaside]")) continue;
+      targets.push({
+        messageEl: m.el,
+        copyBtn,
+        toolbar,
+        width: copyBtn.offsetWidth,
+        height: copyBtn.offsetHeight,
+      });
+    }
+
+    for (const { messageEl, copyBtn, toolbar, width, height } of targets) {
+      // Two messages can resolve to the same toolbar within one pass.
+      if (toolbar.querySelector("[data-askaside]")) continue;
 
       const btn = document.createElement("button");
       btn.setAttribute("data-askaside", "1");
@@ -683,10 +702,10 @@
       btn.style.fontSize = "15px";
       // Some sites size the copy button through its wrapper element, which the
       // "?" doesn't have – so take over the rendered box, not just the classes.
-      if (copyBtn.offsetWidth > 0 && copyBtn.offsetHeight > 0) {
+      if (width > 0 && height > 0) {
         btn.style.boxSizing = "border-box";
-        btn.style.width = `${copyBtn.offsetWidth}px`;
-        btn.style.height = `${copyBtn.offsetHeight}px`;
+        btn.style.width = `${width}px`;
+        btn.style.height = `${height}px`;
         btn.style.padding = "0";
         btn.style.display = "inline-flex";
         btn.style.alignItems = "center";
@@ -696,7 +715,7 @@
       btn.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
-        openThread(m.el, btn);
+        openThread(messageEl, btn);
       });
 
       // Insert directly after the copy button's own cell so the "?" lines up
@@ -712,18 +731,25 @@
       } else {
         toolbar.appendChild(btn);
       }
+      injectedButtons.set(messageEl, btn);
     }
   }
 
+  // While an answer streams in, the page mutates on nearly every frame, so scan
+  // at most every SCAN_INTERVAL ms. Changes during the wait are still covered,
+  // because the scan runs at the end of the interval.
+  const SCAN_INTERVAL = 200;
   const observerRoot = adapter.getObserverRoot();
   let scanScheduled = false;
   new MutationObserver(() => {
     if (scanScheduled) return;
     scanScheduled = true;
-    requestAnimationFrame(() => {
-      scanScheduled = false;
-      injectButtons();
-    });
+    setTimeout(() => {
+      requestAnimationFrame(() => {
+        scanScheduled = false;
+        injectButtons();
+      });
+    }, SCAN_INTERVAL);
   }).observe(observerRoot, { childList: true, subtree: true });
   injectButtons();
 
@@ -740,6 +766,7 @@
     }
     if (anchorIndex < 0) return;
     anchorMsg = messages[anchorIndex];
+    void anchorMsg.text; // snapshot now; the page may re-render the answer later
     contextEndIndex = anchorIndex;
     activePassage = typeof passage === "string" && passage.length ? passage : null;
 
@@ -1543,11 +1570,19 @@
     return new Promise((resolve) => {
       div.classList.add("streaming");
       const start = performance.now();
+      // Each step re-renders the whole text, so cap the rate at about 30 fps.
+      const STEP = 32;
+      let lastRender = -Infinity;
       const stickToBottom = () =>
         threadBox.scrollHeight - threadBox.scrollTop - threadBox.clientHeight < 40;
 
       function frame(now) {
         const t = Math.min(1, (now - start) / duration);
+        if (t < 1 && now - lastRender < STEP) {
+          requestAnimationFrame(frame);
+          return;
+        }
+        lastRender = now;
         // Ease-out so the stream slows slightly as it finishes.
         const eased = 1 - Math.pow(1 - t, 2);
         const shown = Math.max(1, Math.round(eased * len));
@@ -1558,8 +1593,6 @@
           requestAnimationFrame(frame);
         } else {
           div.classList.remove("streaming");
-          div.innerHTML = renderMarkdown(fullText);
-          if (atBottom) threadBox.scrollTop = threadBox.scrollHeight;
           resolve();
         }
       }

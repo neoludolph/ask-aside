@@ -15,6 +15,22 @@ function isPageBackgroundDark() {
   return matchMedia("(prefers-color-scheme: dark)").matches;
 }
 
+// Message record with lazily read text. innerText forces a synchronous layout
+// and gets slow in long chats, while most callers only need the elements – so
+// it is read on first access and then kept as a snapshot.
+function createMessage(el, contentEl, role) {
+  let text;
+  return {
+    el,
+    contentEl,
+    role,
+    get text() {
+      if (text === undefined) text = contentEl.innerText.trim();
+      return text;
+    },
+  };
+}
+
 const ADAPTERS = [
   {
     name: "chatgpt",
@@ -39,25 +55,20 @@ const ADAPTERS = [
               )
             : [];
           const contentEl = blocks.length === 1 ? blocks[0] : el;
-          return {
-            el,
-            contentEl,
-            role: isAssistant ? "assistant" : "user",
-            text: contentEl.innerText.trim(),
-          };
+          return createMessage(el, contentEl, isAssistant ? "assistant" : "user");
         });
       }
       return Array.from(
         document.querySelectorAll("[data-message-author-role]")
-      ).map((el) => ({
-        el,
-        contentEl: el,
-        role:
+      ).map((el) =>
+        createMessage(
+          el,
+          el,
           el.getAttribute("data-message-author-role") === "assistant"
             ? "assistant"
-            : "user",
-        text: el.innerText.trim(),
-      }));
+            : "user"
+        )
+      );
     },
 
     // Copy button in the action toolbar of an assistant answer – the "?"
@@ -140,12 +151,7 @@ const ADAPTERS = [
               ".model-response-text, message-content, [data-model-response-turn-id]"
             )) ||
           el;
-        return {
-          el,
-          contentEl,
-          role: isAssistant ? "assistant" : "user",
-          text: contentEl.innerText.trim(),
-        };
+        return createMessage(el, contentEl, isAssistant ? "assistant" : "user");
       });
     },
 
@@ -230,15 +236,10 @@ const ADAPTERS = [
             block = block.parentElement;
             if (this.getCopyButton(block)) break;
           }
-          out.push({
-            el: block,
-            contentEl: node,
-            role: "assistant",
-            text: node.innerText.trim(),
-          });
-        } else {
-          const text = node.innerText.trim();
-          if (text) out.push({ el: node, contentEl: node, role: "user", text });
+          out.push(createMessage(block, node, "assistant"));
+        } else if (node.textContent.trim()) {
+          // textContent, unlike innerText, doesn't force a layout.
+          out.push(createMessage(node, node, "user"));
         }
       }
       return out;
